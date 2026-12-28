@@ -1,0 +1,19 @@
+# Backend
+backend/node_modules/
+backend/data/
+backend/.env
+*.log
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.iml
+
+# Local tools
+.tools/
+
+# Keep the built APK, ignore misc
+*.tmp

@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: walkie-backend
+    runtime: docker
+    plan: starter
+    region: oregon
+    healthCheckPath: /healthz
+    dockerfilePath: ./Dockerfile
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATA_DIR
+        value: /data
+      - key: JWT_SECRET
+        generateValue: true
+    disk:
+      name: walkie-data
+      mountPath: /data
+      sizeGB: 1
