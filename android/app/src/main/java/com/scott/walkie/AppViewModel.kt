@@ -35,6 +35,11 @@ data class UiState(
     val friends: List<Peer> = emptyList(),
     val recent: List<Peer> = emptyList(),
     val blocks: List<Peer> = emptyList(),
+    val groups: List<Group> = emptyList(),
+    val selectedGroup: Group? = null,
+    val groupBusy: Boolean = false,
+    val room: Room? = null,
+    val roomBusy: Boolean = false,
     val searchQuery: String = "",
     val searchResults: List<Peer> = emptyList(),
     val searching: Boolean = false,
@@ -389,11 +394,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 searchResults = emptyList(),
                 searching = false,
                 selected = null,
+                selectedGroup = null,
+                room = null,
+                roomBusy = false,
                 ptt = PttState.Idle,
             )
         }
         loadContacts(silent = true)
         loadBlocks(silent = true)
+        loadGroups(silent = true)
         connectSocket()
     }
 
@@ -431,7 +440,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun handleSocketClosed() {
-        _state.update { it.copy(wsConnected = false) }
+        // Room membership lives on the live connection, so it ends with the socket.
+        _state.update { it.copy(wsConnected = false, room = null, roomBusy = false) }
         val ptt = _state.value.ptt
         if (ptt !is PttState.Idle) {
             audio.stopAll()
@@ -453,6 +463,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             "auth_ok" -> {
                 _state.update { it.copy(wsConnected = true) }
                 loadContacts(silent = true)
+                loadGroups(silent = true)
             }
             "auth_error" -> {
                 socketWanted = false
@@ -461,9 +472,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             "presence" -> updatePeerOnline(json.str("userId"), json.optBoolean("online", false))
             "directory_changed" -> {
                 loadContacts(silent = true)
+                loadGroups(silent = true)
                 if (_state.value.screen == AppScreen.BLOCKED) loadBlocks(silent = true)
                 val query = _state.value.searchQuery.trim()
                 if (query.length >= 2) runSearch(query, silent = true)
+            }
+            "groups_changed" -> loadGroups(silent = true)
+            "room_joined" -> handleRoomJoined(json)
+            "room_members" -> handleRoomMembers(json)
+            "room_left" -> {
+                val key = json.str("key")
+                _state.update { s -> if (s.room?.key == key) s.copy(room = null) else s }
+            }
+            "room_error" -> {
+                _state.update { it.copy(roomBusy = false) }
+                events.tryEmit(json.str("message").ifBlank { "Cannot join that room." })
             }
             "ptt_started" -> handlePttStarted(json)
             "incoming_ptt" -> handleIncomingPtt(json)
@@ -471,6 +494,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             "ptt_ended" -> handlePttEnded(json)
             else -> Unit
         }
+    }
+
+    private fun handleRoomJoined(json: JSONObject) {
+        val payload = json.optJSONObject("room") ?: return
+        val room = payload.parseRoom()
+        _state.update {
+            it.copy(
+                room = room,
+                roomBusy = false,
+                selected = null,
+                selectedGroup = null,
+                screen = AppScreen.MAIN,
+                profileError = null,
+                profileMessage = null,
+            )
+        }
+        events.tryEmit("You are in room ${room.name}")
+    }
+
+    private fun handleRoomMembers(json: JSONObject) {
+        val payload = json.optJSONObject("room") ?: return
+        val room = payload.parseRoom()
+        _state.update { s -> if (s.room?.key == room.key) s.copy(room = room) else s }
     }
 
     private fun findPeer(id: String): Peer? {
@@ -483,28 +529,39 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun handlePttStarted(json: JSONObject) {
         val callId = json.str("callId")
+        val groupId = json.str("groupId")
         val peerId = json.str("to")
         if (!pttPressHeld) {
             // The finger lifted before the server confirmed the call. Release at once.
             socket?.sendJson(JSONObject().put("type", "ptt_stop").put("callId", callId))
             return
         }
-        val currentPeer = findPeer(peerId)
-        val eventPeer = json.optJSONObject("peer")?.let {
-            Peer(
-                id = it.str("id"),
-                username = it.str("username"),
-                name = it.str("name"),
-                online = true,
-                isFriend = currentPeer?.isFriend ?: false,
-            )
-        }
-        val peer = (currentPeer ?: eventPeer)?.copy(online = true)
-        _state.update {
-            it.copy(
-                selected = if (peer != null) peer else it.selected,
-                ptt = PttState.Transmitting(callId, peerId),
-            )
+        val roomKey = json.str("roomKey")
+        if (roomKey.isNotBlank()) {
+            val roomName = json.optJSONObject("room")?.str("name").orEmpty()
+            _state.update {
+                it.copy(ptt = PttState.Transmitting(callId, "", roomKey = roomKey, roomName = roomName))
+            }
+        } else if (groupId.isNotBlank()) {
+            _state.update { it.copy(ptt = PttState.Transmitting(callId, "", groupId)) }
+        } else {
+            val currentPeer = findPeer(peerId)
+            val eventPeer = json.optJSONObject("peer")?.let {
+                Peer(
+                    id = it.str("id"),
+                    username = it.str("username"),
+                    name = it.str("name"),
+                    online = true,
+                    isFriend = currentPeer?.isFriend ?: false,
+                )
+            }
+            val peer = (currentPeer ?: eventPeer)?.copy(online = true)
+            _state.update {
+                it.copy(
+                    selected = if (peer != null) peer else it.selected,
+                    ptt = PttState.Transmitting(callId, peerId),
+                )
+            }
         }
         val started = audio.startCapture { frame ->
             if (_state.value.ptt is PttState.Transmitting) socket?.sendAudio(frame)
@@ -530,9 +587,53 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             isFriend = _state.value.friends.any { it.id == peerId },
         )).copy(online = true)
         audio.stopCapture()
-        _state.update { it.copy(selected = caller, ptt = PttState.Listening(callId, peerId)) }
-        if (_state.value.screen != AppScreen.MAIN) {
-            events.tryEmit("@${caller.username} is talking on push-to-talk.")
+        val roomPayload = json.optJSONObject("room")
+        val roomKey = roomPayload?.str("key").orEmpty()
+        if (roomKey.isNotBlank()) {
+            val roomName = roomPayload?.str("name").orEmpty().ifBlank { "room" }
+            val existingRoom = _state.value.room?.takeIf { it.key == roomKey }
+            val room = existingRoom ?: Room(key = roomKey, name = roomName, members = listOf(caller))
+            _state.update {
+                it.copy(
+                    room = room,
+                    selected = null,
+                    selectedGroup = null,
+                    ptt = PttState.Listening(callId, peerId, callerName = caller.username, roomKey = roomKey, roomName = room.name),
+                )
+            }
+            if (_state.value.screen != AppScreen.MAIN) {
+                events.tryEmit("@${caller.username} is talking in ${room.name}.")
+            }
+        } else if (json.optJSONObject("group") != null) {
+            val groupPayload = json.optJSONObject("group")
+            val groupId = groupPayload?.str("id").orEmpty()
+            if (groupId.isBlank()) return
+            val existingGroup = _state.value.groups.firstOrNull { it.id == groupId }
+            val group = existingGroup ?: Group(id = groupId, name = groupPayload?.str("name").orEmpty().ifBlank { "Group" })
+            _state.update {
+                it.copy(
+                    selected = null,
+                    selectedGroup = group,
+                    ptt = PttState.Listening(callId, peerId, groupId, caller.username, group.name),
+                )
+            }
+            if (_state.value.screen != AppScreen.MAIN) {
+                events.tryEmit("@${caller.username} is talking in ${group.name}.")
+            }
+        } else {
+            // A direct call takes the user out of a room.
+            if (_state.value.room != null) socket?.sendJson(JSONObject().put("type", "room_leave"))
+            _state.update {
+                it.copy(
+                    selected = caller,
+                    selectedGroup = null,
+                    room = null,
+                    ptt = PttState.Listening(callId, peerId, callerName = caller.username),
+                )
+            }
+            if (_state.value.screen != AppScreen.MAIN) {
+                events.tryEmit("@${caller.username} is talking on push-to-talk.")
+            }
         }
         if (!audio.startPlayback()) {
             events.tryEmit("Audio playback is not available on this phone.")
@@ -584,7 +685,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // -------------------------------------------------------------------------
 
     fun onSearchQueryChange(value: String) {
-        _state.update { it.copy(searchQuery = value) }
+        _state.update { it.copy(searchQuery = value, searchResults = it.searchResults.filterNot { r -> r.isBlocked }) }
         searchJob?.cancel()
         val query = value.trim()
         if (query.length < 2) {
@@ -609,7 +710,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val results = api!!.search(token, query)
             if (_state.value.token != token) return
             if (silent && _state.value.searchQuery.trim() != query) return
-            _state.update { it.copy(searchResults = results, searching = false) }
+            // Keep locally blocked users in the current result list so the row shows Unblock.
+            val keptBlocked = _state.value.searchResults.filter { it.isBlocked }
+            _state.update {
+                it.copy(
+                    searchResults = results + keptBlocked.filter { blocked -> results.none { r -> r.id == blocked.id } },
+                    searching = false,
+                )
+            }
         } catch (error: ApiException) {
             _state.update { it.copy(searching = false) }
             if (error.status == 401) signOutWithMessage(error.message) else if (!silent) events.tryEmit(error.message)
@@ -621,10 +729,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             events.tryEmit("Finish the current call first.")
             return
         }
+        if (peer.isBlocked) {
+            events.tryEmit("Unblock @${peer.username} before talking.")
+            return
+        }
         searchJob?.cancel()
+        leaveRoomBeforeSwitch()
         _state.update {
             it.copy(
                 selected = peer,
+                selectedGroup = null,
                 searchQuery = "",
                 searchResults = emptyList(),
                 searching = false,
@@ -640,7 +754,98 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             events.tryEmit("Finish the current call first.")
             return
         }
-        _state.update { it.copy(selected = peer) }
+        if (peer.isBlocked) {
+            events.tryEmit("Unblock @${peer.username} before talking.")
+            return
+        }
+        leaveRoomBeforeSwitch()
+        _state.update { it.copy(selected = peer, selectedGroup = null) }
+    }
+
+    fun selectGroup(group: Group) {
+        if (_state.value.ptt !is PttState.Idle) {
+            events.tryEmit("Finish the current call first.")
+            return
+        }
+        leaveRoomBeforeSwitch()
+        _state.update {
+            it.copy(
+                selectedGroup = group,
+                selected = null,
+                screen = AppScreen.MAIN,
+                profileError = null,
+                profileMessage = null,
+            )
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Open rooms
+    // -------------------------------------------------------------------------
+
+    fun joinRoom(rawName: String) {
+        if (_state.value.roomBusy) return
+        if (_state.value.ptt !is PttState.Idle) {
+            events.tryEmit("Finish the current call first.")
+            return
+        }
+        val name = rawName.trim().replace(Regex("\\s+"), " ")
+        if (name.length < 2 || name.length > 40) {
+            events.tryEmit("Room name must be 2 to 40 characters.")
+            return
+        }
+        if (!_state.value.wsConnected) {
+            events.tryEmit("Still connecting. Try again in a moment.")
+            return
+        }
+        _state.update { it.copy(roomBusy = true) }
+        val sent = socket?.sendJson(JSONObject().put("type", "room_join").put("name", name)) ?: false
+        if (!sent) {
+            _state.update { it.copy(roomBusy = false) }
+            events.tryEmit("Still connecting. Try again in a moment.")
+        }
+    }
+
+    fun leaveRoom() {
+        if (_state.value.ptt !is PttState.Idle) {
+            events.tryEmit("Finish the current call first.")
+            return
+        }
+        if (_state.value.room == null) return
+        socket?.sendJson(JSONObject().put("type", "room_leave"))
+        _state.update { it.copy(room = null) }
+    }
+
+    fun openCurrentRoom() {
+        if (_state.value.room == null) return
+        _state.update {
+            it.copy(
+                screen = AppScreen.MAIN,
+                selected = null,
+                selectedGroup = null,
+                profileError = null,
+                profileMessage = null,
+            )
+        }
+    }
+
+    private fun leaveRoomBeforeSwitch() {
+        if (_state.value.room == null) return
+        socket?.sendJson(JSONObject().put("type", "room_leave"))
+        _state.update { it.copy(room = null) }
+    }
+
+    fun endChat() {
+        if (_state.value.ptt !is PttState.Idle) {
+            events.tryEmit("Finish the current call first.")
+            return
+        }
+        if (_state.value.room != null) {
+            socket?.sendJson(JSONObject().put("type", "room_leave"))
+            _state.update { it.copy(room = null, selected = null, selectedGroup = null) }
+            return
+        }
+        _state.update { it.copy(selected = null, selectedGroup = null) }
     }
 
     private suspend fun removeFriendRequest(token: String, peer: Peer) {
@@ -701,15 +906,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update { s ->
                     s.copy(
                         friends = s.friends.filterNot { it.id == peer.id },
-                        recent = s.recent.filterNot { it.id == peer.id },
-                        searchResults = s.searchResults.filterNot { it.id == peer.id },
-                        blocks = (s.blocks.filterNot { it.id == peer.id } + peer.copy(isFriend = false)),
+                        recent = s.recent.map { if (it.id == peer.id) it.copy(isFriend = false, isBlocked = true) else it },
+                        searchResults = s.searchResults.map { if (it.id == peer.id) it.copy(isFriend = false, isBlocked = true) else it },
+                        blocks = (s.blocks.filterNot { it.id == peer.id } + peer.copy(isFriend = false, isBlocked = true)),
                         selected = if (s.selected?.id == peer.id) null else s.selected,
+                        groups = s.groups.map { g -> g.copy(members = g.members.filterNot { it.id == peer.id }) },
+                        selectedGroup = s.selectedGroup?.let { g ->
+                            if (g.members.any { it.id == peer.id }) g.copy(members = g.members.filterNot { it.id == peer.id }) else g
+                        },
                     )
                 }
                 events.tryEmit("User blocked")
                 loadContacts(silent = true)
                 loadBlocks(silent = true)
+                loadGroups(silent = true)
             } catch (error: ApiException) {
                 if (error.status == 401) signOutWithMessage(error.message) else events.tryEmit(error.message)
             }
@@ -721,9 +931,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 api!!.unblock(token, peer.id)
-                _state.update { s -> s.copy(blocks = s.blocks.filterNot { it.id == peer.id }) }
+                _state.update { s ->
+                    s.copy(
+                        blocks = s.blocks.filterNot { it.id == peer.id },
+                        recent = s.recent.map { if (it.id == peer.id) it.copy(isBlocked = false) else it },
+                        searchResults = s.searchResults.map { if (it.id == peer.id) it.copy(isBlocked = false) else it },
+                    )
+                }
                 events.tryEmit("User unblocked")
                 loadBlocks(silent = true)
+                loadGroups(silent = true)
             } catch (error: ApiException) {
                 if (error.status == 401) signOutWithMessage(error.message) else events.tryEmit(error.message)
             }
@@ -741,14 +958,104 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     compareByDescending<Peer> { it.online }.thenBy { it.username.lowercase() },
                 )
                 _state.update { s ->
+                    val blockedIds = s.blocks.map { it.id }.toSet()
                     val selected = s.selected?.let { sel ->
                         val fresh = sortedFriends.firstOrNull { it.id == sel.id } ?: contacts.recent.firstOrNull { it.id == sel.id }
-                        if (fresh != null) sel.copy(online = fresh.online, isFriend = fresh.isFriend) else sel
+                        if (fresh != null) sel.copy(online = fresh.online, isFriend = fresh.isFriend, isBlocked = fresh.id in blockedIds) else sel
                     }
-                    s.copy(friends = sortedFriends, recent = contacts.recent, selected = selected)
+                    // Keep locally shown blocked rows in Recent so they still show Unblock.
+                    val keptBlocked = s.recent.filter { it.isBlocked && contacts.recent.none { r -> r.id == it.id } }
+                    val recent = (contacts.recent + keptBlocked).map { it.copy(isBlocked = it.id in blockedIds) }
+                    val searchResults = s.searchResults.map { it.copy(isBlocked = it.id in blockedIds) }
+                    s.copy(friends = sortedFriends, recent = recent, searchResults = searchResults, selected = selected)
                 }
             } catch (error: ApiException) {
                 if (error.status == 401) signOutWithMessage(error.message) else if (!silent) events.tryEmit(error.message)
+            }
+        }
+    }
+
+    private fun loadGroups(silent: Boolean = false) {
+        val token = _state.value.token ?: return
+        if (_state.value.stage != Stage.MAIN) return
+        viewModelScope.launch {
+            try {
+                val groups = api!!.groups(token)
+                if (_state.value.token != token || _state.value.stage != Stage.MAIN) return@launch
+                _state.update { s ->
+                    val selectedGroup = s.selectedGroup?.let { sel -> groups.firstOrNull { it.id == sel.id } }
+                    s.copy(groups = groups, selectedGroup = selectedGroup)
+                }
+            } catch (error: ApiException) {
+                if (error.status == 401) signOutWithMessage(error.message) else if (!silent) events.tryEmit(error.message)
+            }
+        }
+    }
+
+    fun createGroup(name: String, memberIds: List<String>) {
+        if (_state.value.groupBusy) return
+        val token = _state.value.token ?: return
+        _state.update { it.copy(groupBusy = true) }
+        viewModelScope.launch {
+            try {
+                val group = api!!.createGroup(token, name, memberIds)
+                _state.update { s ->
+                    s.copy(
+                        groups = s.groups.filterNot { it.id == group.id } + group,
+                        groupBusy = false,
+                    )
+                }
+                events.tryEmit("Group created")
+                loadGroups(silent = true)
+            } catch (error: ApiException) {
+                _state.update { it.copy(groupBusy = false) }
+                if (error.status == 401) signOutWithMessage(error.message) else events.tryEmit(error.message)
+            }
+        }
+    }
+
+    fun updateGroup(group: Group, name: String, memberIds: List<String>) {
+        if (_state.value.groupBusy) return
+        val token = _state.value.token ?: return
+        _state.update { it.copy(groupBusy = true) }
+        viewModelScope.launch {
+            try {
+                val updated = api!!.updateGroup(token, group.id, name, memberIds)
+                _state.update { s ->
+                    s.copy(
+                        groups = s.groups.map { if (it.id == updated.id) updated else it },
+                        selectedGroup = if (s.selectedGroup?.id == updated.id) updated else s.selectedGroup,
+                        groupBusy = false,
+                    )
+                }
+                events.tryEmit("Group updated")
+                loadGroups(silent = true)
+            } catch (error: ApiException) {
+                _state.update { it.copy(groupBusy = false) }
+                if (error.status == 401) signOutWithMessage(error.message) else events.tryEmit(error.message)
+            }
+        }
+    }
+
+    fun deleteGroup(group: Group) {
+        if (_state.value.groupBusy) return
+        val token = _state.value.token ?: return
+        _state.update { it.copy(groupBusy = true) }
+        viewModelScope.launch {
+            try {
+                api!!.deleteGroup(token, group.id)
+                _state.update { s ->
+                    s.copy(
+                        groups = s.groups.filterNot { it.id == group.id },
+                        selectedGroup = if (s.selectedGroup?.id == group.id) null else s.selectedGroup,
+                        groupBusy = false,
+                    )
+                }
+                events.tryEmit("Group deleted")
+                loadGroups(silent = true)
+            } catch (error: ApiException) {
+                _state.update { it.copy(groupBusy = false) }
+                if (error.status == 401) signOutWithMessage(error.message) else events.tryEmit(error.message)
             }
         }
     }
@@ -760,7 +1067,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val blocks = api!!.blocks(token)
                 if (_state.value.token != token || _state.value.stage != Stage.MAIN) return@launch
-                _state.update { it.copy(blocks = blocks) }
+                _state.update { s ->
+                    val blockedIds = blocks.map { it.id }.toSet()
+                    s.copy(
+                        blocks = blocks,
+                        recent = s.recent.map { it.copy(isBlocked = it.id in blockedIds) },
+                        searchResults = s.searchResults.map { it.copy(isBlocked = it.id in blockedIds) },
+                    )
+                }
             } catch (error: ApiException) {
                 if (error.status == 401) signOutWithMessage(error.message) else if (!silent) events.tryEmit(error.message)
             }
@@ -775,13 +1089,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val recent = s.recent.map { if (it.id == id) it.copy(online = online) else it }
             val results = s.searchResults.map { if (it.id == id) it.copy(online = online) else it }
             val selected = s.selected?.let { if (it.id == id) it.copy(online = online) else it }
-            s.copy(friends = friends, recent = recent, searchResults = results, selected = selected)
+            val groups = s.groups.map { g ->
+                g.copy(members = g.members.map { if (it.id == id) it.copy(online = online) else it })
+            }
+            val selectedGroup = s.selectedGroup?.let { g ->
+                g.copy(members = g.members.map { if (it.id == id) it.copy(online = online) else it })
+            }
+            s.copy(friends = friends, recent = recent, searchResults = results, selected = selected, groups = groups, selectedGroup = selectedGroup)
         }
     }
 
     fun refreshLists() {
         loadContacts(silent = false)
         loadBlocks(silent = false)
+        loadGroups(silent = false)
         events.tryEmit("Lists refreshed")
     }
 
@@ -794,6 +1115,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         when (screen) {
             AppScreen.PROFILE -> refreshProfile(showError = false)
             AppScreen.FRIENDS -> loadContacts(silent = true)
+            AppScreen.GROUPS -> loadGroups(silent = true)
+            AppScreen.ROOMS -> Unit
             AppScreen.BLOCKED -> loadBlocks(silent = true)
             AppScreen.MAIN -> Unit
         }
@@ -901,10 +1224,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val current = _state.value
         pttPressHeld = true
         if (current.stage != Stage.MAIN) return
-        when (current.ptt) {
+        val activePtt = current.ptt
+        when (activePtt) {
             is PttState.Transmitting -> return
             is PttState.Listening -> {
-                val caller = current.selected?.username?.let { "@$it" } ?: "the other person"
+                val caller = activePtt.callerName.ifBlank { current.selected?.username.orEmpty() }.let { if (it.isBlank()) "the other person" else "@$it" }
                 events.tryEmit("Wait for $caller to finish talking.")
                 return
             }
@@ -914,12 +1238,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             events.tryEmit("Still connecting. Try again in a moment.")
             return
         }
+        val room = current.room
+        val group = current.selectedGroup
         val peer = current.selected
-        if (peer == null) {
-            events.tryEmit("Pick a friend or search for a user first.")
+        if (room == null && group == null && peer == null) {
+            events.tryEmit("Pick a friend, a group, or join a room first.")
             return
         }
-        if (!peer.online) {
+        if (room != null) {
+            if (room.others(current.user?.id).isEmpty()) {
+                events.tryEmit("Share the room name so others can join.")
+                return
+            }
+        } else if (group != null) {
+            if (!group.anyoneOnline) {
+                events.tryEmit(if (group.members.isEmpty()) "Add friends to the group first." else "No one in the group is online.")
+                return
+            }
+        } else if (peer != null && !peer.online) {
             events.tryEmit("User is offline")
             return
         }
@@ -927,7 +1263,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             events.tryEmit("Allow microphone access to talk.")
             return
         }
-        socket?.sendJson(JSONObject().put("type", "ptt_start").put("to", peer.id))
+        when {
+            room != null -> socket?.sendJson(JSONObject().put("type", "room_ptt_start").put("key", room.key))
+            group != null -> socket?.sendJson(JSONObject().put("type", "group_ptt_start").put("groupId", group.id))
+            peer != null -> socket?.sendJson(JSONObject().put("type", "ptt_start").put("to", peer.id))
+        }
     }
 
     fun stopPtt() {

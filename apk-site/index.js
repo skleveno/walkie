@@ -37,36 +37,15 @@ const LANDING_PAGE = `<!doctype html>
       <li>Open Walkie, tap <strong>Server settings</strong>, and enter your server address.</li>
     </ol>
     <p class="small">This is a debug build, not a Play Store app. If Play Protect asks, tap Install anyway. If nothing seems to happen, check your browser Downloads list for Walkie-debug.apk.</p>
+    <p class="small">Source files for GitHub: <a href="/Walkie-source.zip" download="Walkie-source.zip" style="color:#19c37d;font-weight:700">Download Walkie-source.zip</a></p>
   </div>
 </main>
 </body>
 </html>`;
 
-const SOURCE_PATH = '/s/42f1d54003d1eb0be3357fc3/Walkie-source.zip';
-
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-
-    if (url.pathname === SOURCE_PATH) {
-      if (request.method !== 'GET' && request.method !== 'HEAD') {
-        return new Response('Method not allowed\n', {
-          status: 405,
-          headers: { Allow: 'GET, HEAD', 'Content-Type': 'text/plain; charset=utf-8' },
-        });
-      }
-      const source = await env.ASSETS.fetch(new Request(new URL('/Walkie-source.zip', url), request));
-      if (!source.ok) return source;
-      const sourceHeaders = new Headers(source.headers);
-      sourceHeaders.set('Content-Type', 'application/zip');
-      sourceHeaders.set('Content-Disposition', 'attachment; filename="Walkie-source.zip"');
-      sourceHeaders.set('Cache-Control', 'no-store');
-      sourceHeaders.set('X-Content-Type-Options', 'nosniff');
-      return new Response(request.method === 'HEAD' ? null : source.body, {
-        status: source.status,
-        headers: sourceHeaders,
-      });
-    }
 
     if (url.pathname === '/') {
       return new Response(LANDING_PAGE, {
@@ -80,7 +59,18 @@ export default {
         },
       });
     }
-    if (url.pathname !== '/Walkie-debug.apk') {
+    const files = {
+      '/Walkie-debug.apk': {
+        type: 'application/vnd.android.package-archive',
+        name: 'Walkie-debug.apk',
+      },
+      '/Walkie-source.zip': {
+        type: 'application/zip',
+        name: 'Walkie-source.zip',
+      },
+    };
+    const file = files[url.pathname];
+    if (!file) {
       return new Response('Not found\n', {
         status: 404,
         headers: { 'Content-Type': 'text/plain; charset=utf-8' },
@@ -93,12 +83,12 @@ export default {
       });
     }
 
-    const asset = await env.ASSETS.fetch(new Request(new URL('/Walkie-debug.apk', url), request));
+    const asset = await env.ASSETS.fetch(new Request(new URL(url.pathname, url), request));
     if (!asset.ok) return asset;
 
     const headers = new Headers(asset.headers);
-    headers.set('Content-Type', 'application/vnd.android.package-archive');
-    headers.set('Content-Disposition', 'attachment; filename="Walkie-debug.apk"');
+    headers.set('Content-Type', file.type);
+    headers.set('Content-Disposition', `attachment; filename="${file.name}"`);
     headers.set('Cache-Control', 'no-store');
     headers.set('X-Content-Type-Options', 'nosniff');
     return new Response(request.method === 'HEAD' ? null : asset.body, {

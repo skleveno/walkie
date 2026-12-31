@@ -41,8 +41,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExitToApp
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Person
@@ -52,6 +55,8 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -597,6 +602,8 @@ fun MainShell(state: UiState, vm: AppViewModel) {
                             title = when (state.screen) {
                                 AppScreen.PROFILE -> "My Profile"
                                 AppScreen.FRIENDS -> "Friends"
+                                AppScreen.GROUPS -> "Groups"
+                                AppScreen.ROOMS -> "Rooms"
                                 AppScreen.BLOCKED -> "Blocked"
                                 AppScreen.MAIN -> ""
                             },
@@ -617,6 +624,8 @@ fun MainShell(state: UiState, vm: AppViewModel) {
                             AppScreen.MAIN -> MainContent(state, vm)
                             AppScreen.PROFILE -> ProfileScreen(state, vm)
                             AppScreen.FRIENDS -> FriendsScreen(state, vm)
+                            AppScreen.GROUPS -> GroupsScreen(state, vm)
+                            AppScreen.ROOMS -> RoomsScreen(state, vm)
                             AppScreen.BLOCKED -> BlockedScreen(state, vm)
                         }
                         if (state.screen == AppScreen.MAIN && state.searchQuery.trim().length >= 2) {
@@ -660,6 +669,8 @@ private fun DrawerContent(state: UiState, vm: AppViewModel, close: () -> Unit) {
     val entries = listOf(
         DrawerEntry("My Profile", Icons.Default.AccountCircle, AppScreen.PROFILE),
         DrawerEntry("Friends", Icons.Default.Person, AppScreen.FRIENDS),
+        DrawerEntry("Groups", Icons.Default.List, AppScreen.GROUPS),
+        DrawerEntry("Rooms", Icons.Default.Home, AppScreen.ROOMS),
         DrawerEntry("Blocked", Icons.Default.Lock, AppScreen.BLOCKED),
     )
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 22.dp)) {
@@ -845,30 +856,65 @@ private fun SearchResultRow(peer: Peer, vm: AppViewModel) {
                 fontWeight = FontWeight.Bold,
             )
         }
-        TextButton(
-            onClick = { vm.chatWith(peer) },
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-            modifier = Modifier.defaultMinSize(minWidth = 0.dp, minHeight = 0.dp).height(34.dp),
-        ) {
-            Text("Chat", color = WalkieGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(66.dp)) {
-            IconButton(onClick = { vm.toggleFriend(peer) }, modifier = Modifier.size(32.dp)) {
-                Icon(
-                    Icons.Default.Star,
-                    contentDescription = if (peer.isFriend) "Remove friend" else "Add friend",
-                    tint = if (peer.isFriend) WalkieGold else WalkieMuted,
-                    modifier = Modifier.size(22.dp),
+        if (!peer.isBlocked) {
+            TextButton(
+                onClick = { vm.chatWith(peer) },
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                modifier = Modifier.defaultMinSize(minWidth = 0.dp, minHeight = 0.dp).height(34.dp),
+            ) {
+                Text("Chat", color = WalkieGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(60.dp)) {
+                IconButton(onClick = { vm.toggleFriend(peer) }, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        Icons.Default.Star,
+                        contentDescription = if (peer.isFriend) "Remove friend" else "Add friend",
+                        tint = if (peer.isFriend) WalkieGold else WalkieMuted,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Text(
+                    if (peer.isFriend) "Friends added" else "Add friend",
+                    color = if (peer.isFriend) WalkieGold else WalkieMuted,
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
                 )
             }
-            Text(
-                if (peer.isFriend) "Friends added" else "Add friend",
-                color = if (peer.isFriend) WalkieGold else WalkieMuted,
-                fontSize = 8.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-            )
         }
+        BlockToggleColumn(
+            blocked = peer.isBlocked,
+            onToggle = { if (peer.isBlocked) vm.unblockUser(peer) else vm.blockUser(peer) },
+            modifier = Modifier.width(60.dp),
+        )
+    }
+}
+
+// Red circle with an X to block. Turns into a green circle with a check (Unblock) when blocked.
+@Composable
+private fun BlockToggleColumn(blocked: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier) {
+    val color = if (blocked) WalkieGreen else WalkieRed
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        IconButton(onClick = onToggle, modifier = Modifier.size(32.dp)) {
+            Box(
+                Modifier.size(22.dp).border(1.5.dp, color, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (blocked) Icons.Default.Check else Icons.Default.Close,
+                    contentDescription = if (blocked) "Unblock" else "Block",
+                    tint = color,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+        Text(
+            if (blocked) "Unblock" else "Block",
+            color = color,
+            fontSize = 8.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+        )
     }
 }
 
@@ -886,7 +932,7 @@ private fun MainContent(state: UiState, vm: AppViewModel) {
         Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        SelectedPeerHeader(state)
+        SelectedPeerHeader(state, vm)
         BoxWithConstraints(
             Modifier.weight(1f).fillMaxWidth(),
             contentAlignment = Alignment.Center,
@@ -914,8 +960,10 @@ private fun MainContent(state: UiState, vm: AppViewModel) {
 }
 
 @Composable
-private fun SelectedPeerHeader(state: UiState) {
+private fun SelectedPeerHeader(state: UiState, vm: AppViewModel) {
     val peer = state.selected
+    val group = state.selectedGroup
+    val room = state.room
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
@@ -932,6 +980,8 @@ private fun SelectedPeerHeader(state: UiState) {
                     .clip(CircleShape)
                     .background(
                         when {
+                            room != null -> WalkieGreen
+                            group != null -> if (group.anyoneOnline) WalkieGreen else WalkieOffline
                             peer == null -> WalkieMuted
                             peer.online -> WalkieGreen
                             else -> WalkieOffline
@@ -940,17 +990,34 @@ private fun SelectedPeerHeader(state: UiState) {
             )
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
-                Text("TALKING TO", color = WalkieMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
                 Text(
-                    if (peer == null) "No one selected" else "@${peer.username}",
-                    color = if (peer == null) WalkieMuted else WalkieText,
+                    when {
+                        room != null -> "ROOM · ${room.members.size} ${if (room.members.size == 1) "PERSON" else "PEOPLE"}"
+                        group != null -> "GROUP · ${group.members.size} MEMBER${if (group.members.size == 1) "" else "S"}"
+                        else -> "TALKING TO"
+                    },
+                    color = WalkieMuted,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.4.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    when {
+                        room != null -> room.name
+                        group != null -> group.name
+                        peer == null -> "No one selected"
+                        else -> "@${peer.username}"
+                    },
+                    color = if (room == null && group == null && peer == null) WalkieMuted else WalkieText,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (peer != null) {
+            if (room == null && group == null && peer != null) {
                 Text(
                     if (peer.online) "ONLINE" else "OFFLINE",
                     color = if (peer.online) WalkieGreen else WalkieMuted,
@@ -958,6 +1025,19 @@ private fun SelectedPeerHeader(state: UiState) {
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 1.sp,
                 )
+                Spacer(Modifier.width(8.dp))
+            }
+            if (room != null || group != null || peer != null) {
+                OutlinedButton(
+                    onClick = { vm.endChat() },
+                    modifier = Modifier.height(32.dp),
+                    shape = RoundedCornerShape(9.dp),
+                    border = BorderStroke(1.dp, WalkieBorder),
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = WalkieText),
+                ) {
+                    Text(if (room != null) "Leave" else "End chat", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
     }
@@ -1043,20 +1123,59 @@ private fun PttCircle(state: UiState, diameter: Dp, onPressStart: () -> Boolean,
 @Composable
 private fun PttStatus(state: UiState, modifier: Modifier = Modifier) {
     val selected = state.selected
+    val group = state.selectedGroup
+    val room = state.room
+    val myId = state.user?.id
     val ptt = state.ptt
     val message: String
     val color: Color
     when {
         ptt is PttState.Transmitting -> {
-            message = "Transmitting — release to stop"
+            message = when {
+                ptt.roomKey != null -> "Transmitting to the room — release to stop"
+                ptt.groupId != null -> "Transmitting to the group — release to stop"
+                else -> "Transmitting — release to stop"
+            }
             color = WalkieRed
         }
         ptt is PttState.Listening -> {
-            message = "Listening to @${selected?.username.orEmpty()} — wait for them to finish"
+            message = when {
+                ptt.roomKey != null -> "Listening to @${ptt.callerName} in ${ptt.roomName} — wait for them to finish"
+                ptt.groupId != null -> "Listening to @${ptt.callerName} in ${ptt.groupName} — wait for them to finish"
+                else -> "Listening to @${ptt.callerName.ifBlank { selected?.username.orEmpty() }} — wait for them to finish"
+            }
             color = WalkieAmber
         }
+        room != null && room.others(myId).isEmpty() -> {
+            message = "Share the room name so others can join."
+            color = WalkieMuted
+        }
+        room != null && !state.wsConnected -> {
+            message = "Connecting to the live channel..."
+            color = WalkieMuted
+        }
+        room != null -> {
+            message = "Hold PTT to talk to everyone in the room."
+            color = WalkieText
+        }
+        group != null && group.members.isEmpty() -> {
+            message = "Add friends to the group first."
+            color = WalkieMuted
+        }
+        group != null && !group.anyoneOnline -> {
+            message = "No one in the group is online."
+            color = WalkieMuted
+        }
+        group != null && !state.wsConnected -> {
+            message = "Connecting to the live channel..."
+            color = WalkieMuted
+        }
+        group != null -> {
+            message = "Hold PTT to talk to everyone online in the group."
+            color = WalkieText
+        }
         selected == null -> {
-            message = "Pick a friend on the right, or search above."
+            message = "Pick a friend or a group, or search above."
             color = WalkieMuted
         }
         !selected.online -> {
@@ -1133,6 +1252,7 @@ private fun RightPanel(modifier: Modifier, state: UiState, vm: AppViewModel, wid
                     selected = state.selected?.id == peer.id,
                     wide = wide,
                     onClick = { vm.selectPeer(peer) },
+                    onBlockToggle = { if (peer.isBlocked) vm.unblockUser(peer) else vm.blockUser(peer) },
                 )
             }
         }
@@ -1156,7 +1276,7 @@ private fun PanelEmpty(text: String) {
 }
 
 @Composable
-private fun PanelPeerRow(peer: Peer, selected: Boolean, wide: Boolean, onClick: () -> Unit) {
+private fun PanelPeerRow(peer: Peer, selected: Boolean, wide: Boolean, onClick: () -> Unit, onBlockToggle: (() -> Unit)? = null) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -1190,6 +1310,29 @@ private fun PanelPeerRow(peer: Peer, selected: Boolean, wide: Boolean, onClick: 
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        if (onBlockToggle != null) {
+            val color = if (peer.isBlocked) WalkieGreenDark else WalkieRed
+            Box(
+                Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onBlockToggle),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier.size(16.dp).border(1.3.dp, color, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (peer.isBlocked) Icons.Default.Check else Icons.Default.Close,
+                        contentDescription = if (peer.isBlocked) "Unblock" else "Block",
+                        tint = color,
+                        modifier = Modifier.size(10.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(2.dp))
         }
     }
 }
@@ -1312,6 +1455,305 @@ private fun ProfileScreen(state: UiState, vm: AppViewModel) {
 }
 
 @Composable
+private fun GroupsScreen(state: UiState, vm: AppViewModel) {
+    var editorOpen by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<Group?>(null) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "${state.groups.size} group${if (state.groups.size == 1) "" else "s"}",
+                color = WalkieMuted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.sp,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = {
+                    editing = null
+                    editorOpen = true
+                },
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                modifier = Modifier.defaultMinSize(minWidth = 0.dp, minHeight = 0.dp).height(34.dp),
+            ) {
+                Text("New group", color = WalkieGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        Text(
+            "A group lets you talk to several friends at once. Give it a name, pick who joins, then tap Talk and hold PTT to talk to everyone online in the group.",
+            color = WalkieMuted,
+            fontSize = 11.sp,
+            lineHeight = 16.sp,
+            modifier = Modifier.padding(start = 2.dp, end = 2.dp, bottom = 8.dp),
+        )
+        if (state.groups.isEmpty()) {
+            WalkieCard {
+                Text(
+                    "No groups yet. Tap New group, give it a name, and pick friends.",
+                    color = WalkieMuted,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                )
+            }
+        } else {
+            state.groups.forEach { group ->
+                WalkieCard(Modifier.padding(bottom = 8.dp)) {
+                    Text(
+                        group.name,
+                        color = WalkieText,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        if (group.members.isEmpty()) {
+                            "No friends added yet"
+                        } else {
+                            "${group.members.size} member${if (group.members.size == 1) "" else "s"}: " +
+                                group.members.joinToString(", ") { "@${it.username}" }
+                        },
+                        color = WalkieMuted,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (group.isOwner) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("You own this group", color = WalkieMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+                    }
+                    Spacer(Modifier.height(9.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { vm.selectGroup(group) },
+                            modifier = Modifier.weight(1f).height(40.dp),
+                            shape = RoundedCornerShape(9.dp),
+                            border = BorderStroke(1.dp, WalkieGreen.copy(alpha = 0.7f)),
+                            contentPadding = PaddingValues(horizontal = 6.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = WalkieGreen),
+                        ) {
+                            Text("Talk", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        if (group.isOwner) {
+                            OutlinedButton(
+                                onClick = {
+                                    editing = group
+                                    editorOpen = true
+                                },
+                                modifier = Modifier.weight(1f).height(40.dp),
+                                shape = RoundedCornerShape(9.dp),
+                                border = BorderStroke(1.dp, WalkieBorder),
+                                contentPadding = PaddingValues(horizontal = 6.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = WalkieText),
+                            ) {
+                                Text("Edit", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = { vm.deleteGroup(group) },
+                                modifier = Modifier.weight(1f).height(40.dp),
+                                shape = RoundedCornerShape(9.dp),
+                                border = BorderStroke(1.dp, WalkieRed.copy(alpha = 0.6f)),
+                                contentPadding = PaddingValues(horizontal = 6.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = WalkieRed),
+                            ) {
+                                Text("Delete", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (editorOpen) {
+        GroupEditorDialog(
+            initial = editing,
+            friends = state.friends,
+            onDismiss = { editorOpen = false },
+            onSave = { name, memberIds ->
+                editorOpen = false
+                val target = editing
+                if (target == null) vm.createGroup(name, memberIds) else vm.updateGroup(target, name, memberIds)
+            },
+        )
+    }
+}
+
+@Composable
+private fun GroupEditorDialog(
+    initial: Group?,
+    friends: List<Peer>,
+    onDismiss: () -> Unit,
+    onSave: (String, List<String>) -> Unit,
+) {
+    var name by remember(initial?.id) { mutableStateOf(initial?.name.orEmpty()) }
+    var picked by remember(initial?.id) { mutableStateOf(initial?.members?.map { it.id }?.toSet() ?: emptySet()) }
+    val canSave = name.trim().isNotEmpty()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = WalkieSurfaceHigh,
+        titleContentColor = WalkieText,
+        textContentColor = WalkieMuted,
+        title = { Text(if (initial == null) "New group" else "Edit group", fontSize = 18.sp, fontWeight = FontWeight.Bold) },
+        text = {
+            Column {
+                WalkieField(name, { name = it }, "Group name (e.g. Work Crew)")
+                Spacer(Modifier.height(10.dp))
+                SectionLabel("ADD WHO YOU WANT")
+                if (friends.isEmpty()) {
+                    Text(
+                        "No friends yet. Add friends first, then create a group.",
+                        color = WalkieMuted,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+                } else {
+                    Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
+                        friends.forEach { friend ->
+                            val checked = friend.id in picked
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { picked = if (checked) picked - friend.id else picked + friend.id }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { picked = if (it) picked + friend.id else picked - friend.id },
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = WalkieGreen,
+                                        checkmarkColor = Color(0xFF06110C),
+                                        uncheckedColor = WalkieMuted,
+                                    ),
+                                )
+                                Text(
+                                    "@${friend.username}",
+                                    color = WalkieText,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(name.trim(), picked.toList()) },
+                enabled = canSave,
+            ) {
+                Text(
+                    if (initial == null) "CREATE" else "SAVE",
+                    color = if (canSave) WalkieGreen else WalkieMuted,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("CANCEL", color = WalkieMuted) }
+        },
+    )
+}
+
+@Composable
+private fun RoomsScreen(state: UiState, vm: AppViewModel) {
+    var roomName by rememberSaveable { mutableStateOf("") }
+    val myId = state.user?.id
+    val current = state.room
+    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(12.dp)) {
+        Text(
+            "Open rooms are quick rooms for anyone who knows the room name. No invites needed. A room closes by itself when the last person leaves.",
+            color = WalkieMuted,
+            fontSize = 11.sp,
+            lineHeight = 16.sp,
+            modifier = Modifier.padding(start = 2.dp, end = 2.dp, bottom = 8.dp),
+        )
+        if (current != null) {
+            WalkieCard(Modifier.padding(bottom = 10.dp)) {
+                SectionLabel("YOU ARE IN")
+                Text(
+                    current.name,
+                    color = WalkieText,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                val others = current.others(myId)
+                Text(
+                    if (others.isEmpty()) {
+                        "No one else is here yet. Share the room name so others can join."
+                    } else {
+                        "${current.members.size} in the room: " + current.members.joinToString(", ") { "@${it.username}" }
+                    },
+                    color = WalkieMuted,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(9.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { vm.openCurrentRoom() },
+                        modifier = Modifier.weight(1f).height(40.dp),
+                        shape = RoundedCornerShape(9.dp),
+                        border = BorderStroke(1.dp, WalkieGreen.copy(alpha = 0.7f)),
+                        contentPadding = PaddingValues(horizontal = 6.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = WalkieGreen),
+                    ) {
+                        Text("Talk", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = { vm.leaveRoom() },
+                        modifier = Modifier.weight(1f).height(40.dp),
+                        shape = RoundedCornerShape(9.dp),
+                        border = BorderStroke(1.dp, WalkieRed.copy(alpha = 0.6f)),
+                        contentPadding = PaddingValues(horizontal = 6.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = WalkieRed),
+                    ) {
+                        Text("Leave", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+        WalkieCard {
+            SectionLabel("ENTER A ROOM")
+            Text(
+                "Type a room name and tap the button. If the room is open, you join it. If no one is in it, it starts for you.",
+                color = WalkieMuted,
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            WalkieField(
+                roomName,
+                { roomName = it },
+                "Room name (e.g. Night Shift)",
+                enabled = !state.roomBusy,
+                imeAction = ImeAction.Done,
+                onDone = { if (roomName.trim().length >= 2) vm.joinRoom(roomName) },
+            )
+            Spacer(Modifier.height(4.dp))
+            Text("Room names are not case sensitive. Spaces count.", color = WalkieMuted, fontSize = 10.sp)
+            Spacer(Modifier.height(10.dp))
+            PrimaryButton(
+                text = if (state.roomBusy) "PLEASE WAIT..." else "CREATE OR JOIN ROOM",
+                onClick = { vm.joinRoom(roomName) },
+                enabled = !state.roomBusy && roomName.trim().length >= 2,
+            )
+        }
+    }
+}
+
+@Composable
 private fun FriendsScreen(state: UiState, vm: AppViewModel) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
         Text(
@@ -1361,7 +1803,7 @@ private fun BlockedScreen(state: UiState, vm: AppViewModel) {
         if (state.blocks.isEmpty()) {
             WalkieCard {
                 Text(
-                    "No blocked users. Open Friends and tap Block to block someone.",
+                    "No blocked users. To block someone, tap the red X in search results or on a recent chat. You can also open Friends and tap Block. Tap Unblock to unblock a user.",
                     color = WalkieMuted,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,

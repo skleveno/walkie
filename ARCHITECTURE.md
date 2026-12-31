@@ -52,6 +52,10 @@ All API routes are under `/api`. Errors have the shape
 | POST | `/api/blocks/:id` | Block a user |
 | DELETE | `/api/blocks/:id` | Unblock a user |
 | GET | `/api/blocks` | Blocked users |
+| GET | `/api/groups` | Groups you belong to, with the other members and their online state |
+| POST | `/api/groups` | Create a group (`name`, `memberIds`); only friends can be added |
+| PUT | `/api/groups/:id` | Owner renames a group or changes its members |
+| DELETE | `/api/groups/:id` | Owner deletes a group |
 
 Search, contacts, friends, blocks, and push-to-talk require a confirmed email.
 Blocked relations are hidden in both directions.
@@ -88,12 +92,21 @@ from the user who is currently transmitting.
 | `auth_ok` | server to client | `user` |
 | `presence` | server to client | `userId`, `online` |
 | `directory_changed` | server to client | none; refresh contacts and search |
+| `groups_changed` | server to client | none; refresh groups |
+| `room_join` | client to server | `name` (room name; 2 to 40 characters, case does not matter) |
+| `room_joined` | server to client | `room` (`key`, `name`, `members`) |
+| `room_members` | server to client | `room`; sent to the other members when someone joins or leaves |
+| `room_leave` | client to server | none |
+| `room_left` | server to client | `key` |
+| `room_error` | server to client | `message` |
+| `room_ptt_start` | client to server | `key` (room key from `room_joined`) |
 | `ptt_start` | client to server | `to` (user id) |
-| `ptt_started` | server to client | `callId`, `to`, `peer` |
-| `incoming_ptt` | server to client | `callId`, `from` |
-| `ptt_denied` | server to client | `reason`, `message`, optional `to` |
+| `group_ptt_start` | client to server | `groupId` |
+| `ptt_started` | server to client | `callId`, `to`, `peer`; for a group: `callId`, `groupId`, `group`, `recipients`; for a room: `callId`, `roomKey`, `room`, `recipients` |
+| `incoming_ptt` | server to client | `callId`, `from`; for a group also `group`; for a room also `room` |
+| `ptt_denied` | server to client | `reason`, `message`, optional `to`, `groupId`, or `roomKey` |
 | `ptt_stop` | client to server | `callId` |
-| `ptt_ended` | server to client | `callId`, `reason`, optional `peerId` |
+| `ptt_ended` | server to client | `callId`, `reason`, optional `peerId`, and `groupId` or `roomKey` for a group or room |
 | `ping` / `pong` | both | none |
 
 Audio format: 16 kHz, mono, signed 16-bit little-endian PCM, 640-byte frames
@@ -105,6 +118,20 @@ receiver whose socket buffer is already large.
 Half duplex is enforced on the server per user: a user can have one call role
 at a time. A receiver cannot start a call until the sender releases. A busy
 target rejects the start. A block or disconnect ends an active call.
+
+Open rooms are kept in server memory only. A user is in one room at a time. The
+first join for a room name starts the room; later joins with the same name (case
+and extra spaces ignored) join it. Leaving the room, switching rooms, or closing
+the last WebSocket removes the user. When the last member leaves, the room is
+deleted. A room call works like a group call, but the recipients are the other
+room members. Room membership ends when the app disconnects.
+
+Group calls use the same audio path. `group_ptt_start` sends the frame to every
+online, reachable member who is not in another call. Offline or busy members
+are skipped. A member who is listening cannot transmit until the sender
+releases. If every member is offline, busy, or blocked, the start is denied
+with `offline`, `busy`, `empty`, or `unavailable`. A blocked pair does not
+hear each other in a group call.
 
 ## Data model (SQLite)
 
@@ -119,6 +146,9 @@ target rejects the start. A block or disconnect ends an active call.
 - `blocks`: `blocker_id`, `blocked_id`, `created_at`.
 - `recent_contacts`: `owner_id`, `other_id`, `last_at`; written when a PTT call
   starts. The contacts query hides rows that are now friends or blocked.
+- `groups`: `id`, `name`, `owner_id`, `created_at`.
+- `group_members`: `group_id`, `user_id`, `created_at`; one row per member. The
+  owner is always a member. Only the owner can rename, edit members, or delete.
 - Presence is in memory, keyed by authenticated WebSocket connections. It is
   accurate while the app process is connected.
 

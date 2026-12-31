@@ -205,4 +205,27 @@ class ApiClient(private val baseUrl: String) {
         if (array == null) return emptyList()
         return (0 until array.length()).mapNotNull { array.optJSONObject(it)?.parsePeer(isFriendDefault = isFriend) }
     }
+
+    suspend fun groups(token: String): List<Group> {
+        val array = call("GET", "/api/groups", token = token).optJSONArray("groups") ?: JSONArray()
+        return (0 until array.length()).mapNotNull { array.optJSONObject(it)?.parseGroup() }
+    }
+
+    suspend fun createGroup(token: String, name: String, memberIds: List<String>): Group {
+        val body = JSONObject().put("name", name).put("memberIds", JSONArray(memberIds))
+        val json = call("POST", "/api/groups", token = token, body = body)
+        return json.optJSONObject("group")?.parseGroup()
+            ?: throw ApiException("The server sent an unexpected reply.")
+    }
+
+    suspend fun updateGroup(token: String, id: String, name: String, memberIds: List<String>): Group {
+        val body = JSONObject().put("name", name).put("memberIds", JSONArray(memberIds))
+        val json = call("PUT", "/api/groups/$id", token = token, body = body)
+        return json.optJSONObject("group")?.parseGroup()
+            ?: throw ApiException("The server sent an unexpected reply.")
+    }
+
+    suspend fun deleteGroup(token: String, id: String) {
+        call("DELETE", "/api/groups/$id", token = token)
+    }
 }

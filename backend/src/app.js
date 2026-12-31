@@ -952,6 +952,131 @@ export function createWalkieApp({ config, db, mailer, googleVerifier = null, log
     res.json({ users: rows.map((row) => ({ id: row.id, username: row.username, name: row.name })) });
   });
 
+  // ---------------------------------------------------------------------------
+  // Groups (confirmed email required)
+  // ---------------------------------------------------------------------------
+
+  function groupForViewer(groupId, viewerId) {
+    const group = db.prepare('SELECT id, name, owner_id FROM groups WHERE id = ?').get(groupId);
+    if (!group) return null;
+    const rows = db
+      .prepare(
+        `SELECT u.id, u.username, u.name
+         FROM group_members m JOIN users u ON u.id = m.user_id
+         WHERE m.group_id = ? AND m.user_id <> ? AND u.email_verified = 1
+         ORDER BY u.username_lower`,
+      )
+      .all(groupId, viewerId);
+    return {
+      id: group.id,
+      name: group.name,
+      isOwner: group.owner_id === viewerId,
+      members: rows.filter((row) => isAllowedPair(viewerId, row.id)).map((row) => summary(row, realtime.isOnline(row.id))),
+    };
+  }
+
+  function parseGroupBody(body, ownerId) {
+    const rawName = String((body || {}).name || '').trim().replace(/\s+/g, ' ');
+    if (rawName.length < 1 || rawName.length > 50) {
+      return { error: 'Group name must be 1 to 50 characters.' };
+    }
+    const rawIds = (body || {}).memberIds;
+    if (rawIds !== undefined && !Array.isArray(rawIds)) {
+      return { error: 'Choose the friends to add.' };
+    }
+    const ids = [...new Set((rawIds || []).map((value) => String(value || '')).filter((id) => id && id !== ownerId))];
+    const friendCheck = db.prepare(
+      `SELECT u.id FROM friendships f JOIN users u ON u.id = f.friend_id
+       WHERE f.user_id = ? AND f.friend_id = ? AND u.email_verified = 1`,
+    );
+    for (const id of ids) {
+      if (!friendCheck.get(ownerId, id) || !isAllowedPair(ownerId, id)) {
+        return { error: 'Add only your friends to a group.' };
+      }
+    }
+    return { name: rawName, ids };
+  }
+
+  app.get('/api/groups', requireAuth, requireVerified, (req, res) => {
+    const rows = db
+      .prepare(
+        `SELECT g.id FROM groups g JOIN group_members m ON m.group_id = g.id
+         WHERE m.user_id = ? ORDER BY g.created_at ASC, g.name COLLATE NOCASE`,
+      )
+      .all(req.user.id);
+    const groups = rows.map((row) => groupForViewer(row.id, req.user.id)).filter(Boolean);
+    res.json({ groups });
+  });
+
+  app.post('/api/groups', requireAuth, requireVerified, (req, res) => {
+    const parsed = parseGroupBody(req.body, req.user.id);
+    if (parsed.error) return fail(res, 400, 'INVALID_GROUP', parsed.error);
+    const id = crypto.randomUUID();
+    const now = nowMs();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare('INSERT INTO groups (id, name, owner_id, created_at) VALUES (?, ?, ?, ?)').run(
+        id,
+        parsed.name,
+        req.user.id,
+        now,
+      );
+      const insert = db.prepare(
+        'INSERT OR IGNORE INTO group_members (group_id, user_id, created_at) VALUES (?, ?, ?)',
+      );
+      insert.run(id, req.user.id, now);
+      for (const memberId of parsed.ids) insert.run(id, memberId, now);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+    realtime.groupsChanged(req.user.id, ...parsed.ids);
+    res.status(201).json({ group: groupForViewer(id, req.user.id) });
+  });
+
+  app.put('/api/groups/:id', requireAuth, requireVerified, (req, res) => {
+    const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(req.params.id);
+    if (!group) return fail(res, 404, 'GROUP_NOT_FOUND', 'Group not found.');
+    if (group.owner_id !== req.user.id) return fail(res, 403, 'NOT_OWNER', 'Only the group owner can change it.');
+    const parsed = parseGroupBody(req.body, req.user.id);
+    if (parsed.error) return fail(res, 400, 'INVALID_GROUP', parsed.error);
+    const oldMembers = db
+      .prepare('SELECT user_id FROM group_members WHERE group_id = ?')
+      .all(group.id)
+      .map((row) => row.user_id);
+    const now = nowMs();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare('UPDATE groups SET name = ? WHERE id = ?').run(parsed.name, group.id);
+      db.prepare('DELETE FROM group_members WHERE group_id = ?').run(group.id);
+      const insert = db.prepare(
+        'INSERT OR IGNORE INTO group_members (group_id, user_id, created_at) VALUES (?, ?, ?)',
+      );
+      insert.run(group.id, req.user.id, now);
+      for (const memberId of parsed.ids) insert.run(group.id, memberId, now);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+    realtime.groupsChanged(...oldMembers, req.user.id, ...parsed.ids);
+    res.json({ group: groupForViewer(group.id, req.user.id) });
+  });
+
+  app.delete('/api/groups/:id', requireAuth, requireVerified, (req, res) => {
+    const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(req.params.id);
+    if (!group) return fail(res, 404, 'GROUP_NOT_FOUND', 'Group not found.');
+    if (group.owner_id !== req.user.id) return fail(res, 403, 'NOT_OWNER', 'Only the group owner can change it.');
+    const members = db
+      .prepare('SELECT user_id FROM group_members WHERE group_id = ?')
+      .all(group.id)
+      .map((row) => row.user_id);
+    db.prepare('DELETE FROM groups WHERE id = ?').run(group.id);
+    realtime.groupsChanged(...members);
+    res.json({ ok: true });
+  });
+
   app.use('/api', (_req, res) => fail(res, 404, 'NOT_FOUND', 'Not found.'));
 
   // JSON and unexpected error handler. Async routes pass errors here through asyncRoute.
