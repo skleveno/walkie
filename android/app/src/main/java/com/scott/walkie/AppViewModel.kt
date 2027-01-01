@@ -1,8 +1,11 @@
 package com.scott.walkie
 
 import android.app.Application
+import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -49,6 +52,12 @@ data class UiState(
     val profileBusy: Boolean = false,
     val profileError: String? = null,
     val profileMessage: String? = null,
+    val status: String = "available",
+    val listenInBackground: Boolean = true,
+    val floatingButton: Boolean = false,
+    val floatingPopup: Boolean = true,
+    val appVisible: Boolean = false,
+    val resumeTick: Int = 0,
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -56,9 +65,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = appContext.getSharedPreferences("walkie_prefs", Context.MODE_PRIVATE)
     private val audio = AudioEngine(appContext)
 
+    private var listenInBackground = prefs.getBoolean("listen_bg", true)
+
     private val _state = MutableStateFlow(
         UiState(
             serverUrl = prefs.getString("server_url", null) ?: BuildConfig.DEFAULT_SERVER_URL,
+            status = if (prefs.getString("my_status", "available") == "busy") "busy" else "available",
+            listenInBackground = prefs.getBoolean("listen_bg", true),
+            floatingButton = prefs.getBoolean("float_button", false),
+            floatingPopup = prefs.getBoolean("float_popup", true),
         ),
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -66,7 +81,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private var api: ApiClient? = null
     private var socket: SocketClient? = null
-    private var foreground = true
+    private var foreground = false
+    private var serviceRunning = false
     private var socketWanted = false
     private var sessionRefreshInProgress = false
     private var pttPressHeld = false
@@ -335,11 +351,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sessionRefreshInProgress = false
         pttPressHeld = false
         reconnectJob?.cancel()
+        stopListenService()
         socket?.disconnect()
         audio.stopAll()
         api = ApiClient(url)
         _state.update {
-            UiState(serverUrl = url, stage = Stage.AUTH, authMode = AuthMode.LOGIN)
+            UiState(
+                serverUrl = url,
+                stage = Stage.AUTH,
+                authMode = AuthMode.LOGIN,
+                status = it.status,
+                listenInBackground = it.listenInBackground,
+                floatingButton = it.floatingButton,
+                floatingPopup = it.floatingPopup,
+                appVisible = foreground,
+                resumeTick = it.resumeTick,
+            )
         }
         viewModelScope.launch {
             try {
@@ -366,6 +393,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sessionRefreshInProgress = false
         reconnectJob?.cancel()
         searchJob?.cancel()
+        stopListenService()
         socket?.disconnect()
         audio.stopAll()
         pttPressHeld = false
@@ -375,6 +403,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             config = current.config,
             stage = Stage.AUTH,
             authMode = AuthMode.LOGIN,
+            status = current.status,
+            listenInBackground = current.listenInBackground,
+            floatingButton = current.floatingButton,
+            floatingPopup = current.floatingPopup,
+            appVisible = foreground,
+            resumeTick = current.resumeTick,
         )
     }
 
@@ -404,6 +438,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         loadBlocks(silent = true)
         loadGroups(silent = true)
         connectSocket()
+        syncListenService()
     }
 
     // -------------------------------------------------------------------------
@@ -412,14 +447,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onForeground(value: Boolean) {
         foreground = value
+        _state.update { it.copy(appVisible = value) }
         if (value) {
-            if (_state.value.stage == Stage.MAIN && _state.value.token != null) connectSocket()
+            val s = _state.value
+            if (s.stage == Stage.MAIN && s.token != null) {
+                if (!s.wsConnected) connectSocket()
+                syncListenService()
+            }
         } else {
-            stopPttLocally()
-            socketWanted = false
-            reconnectJob?.cancel()
-            socket?.disconnect()
-            _state.update { it.copy(wsConnected = false) }
+            // Keep talking/listening alive when background listening is on.
+            if (_state.value.ptt is PttState.Transmitting) stopPtt()
+            if (!listenInBackground) {
+                socketWanted = false
+                reconnectJob?.cancel()
+                socket?.disconnect()
+                _state.update { it.copy(wsConnected = false) }
+            }
         }
     }
 
@@ -447,11 +490,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             audio.stopAll()
             _state.update { it.copy(ptt = PttState.Idle) }
         }
-        if (!socketWanted || !foreground || _state.value.stage != Stage.MAIN || sessionRefreshInProgress) return
+        if (!socketWanted || !(foreground || listenInBackground) || _state.value.stage != Stage.MAIN || sessionRefreshInProgress) return
         reconnectJob?.cancel()
         reconnectJob = viewModelScope.launch {
             delay(1500)
-            if (socketWanted && foreground && _state.value.stage == Stage.MAIN && !sessionRefreshInProgress) {
+            if (socketWanted && (foreground || listenInBackground) && _state.value.stage == Stage.MAIN && !sessionRefreshInProgress) {
                 val token = _state.value.token ?: return@launch
                 if (socket?.connect(_state.value.serverUrl, token) != true) handleSocketClosed()
             }
@@ -462,6 +505,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         when (json.str("type")) {
             "auth_ok" -> {
                 _state.update { it.copy(wsConnected = true) }
+                socket?.sendJson(JSONObject().put("type", "status_set").put("status", _state.value.status))
                 loadContacts(silent = true)
                 loadGroups(silent = true)
             }
@@ -469,7 +513,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 socketWanted = false
                 signOutWithMessage(json.str("message").ifBlank { "Your session has ended. Sign in again." })
             }
-            "presence" -> updatePeerOnline(json.str("userId"), json.optBoolean("online", false))
+            "presence" -> updatePeerOnline(
+                json.str("userId"),
+                json.optBoolean("online", false),
+                if (json.str("status") == "busy") "busy" else "available",
+            )
             "directory_changed" -> {
                 loadContacts(silent = true)
                 loadGroups(silent = true)
@@ -1081,19 +1129,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun updatePeerOnline(id: String, online: Boolean) {
+    private fun updatePeerOnline(id: String, online: Boolean, status: String = "available") {
         if (id.isBlank()) return
         _state.update { s ->
-            val friends = s.friends.map { if (it.id == id) it.copy(online = online) else it }
+            val friends = s.friends.map { if (it.id == id) it.copy(online = online, status = status) else it }
                 .sortedWith(compareByDescending<Peer> { it.online }.thenBy { it.username.lowercase() })
-            val recent = s.recent.map { if (it.id == id) it.copy(online = online) else it }
-            val results = s.searchResults.map { if (it.id == id) it.copy(online = online) else it }
-            val selected = s.selected?.let { if (it.id == id) it.copy(online = online) else it }
+            val recent = s.recent.map { if (it.id == id) it.copy(online = online, status = status) else it }
+            val results = s.searchResults.map { if (it.id == id) it.copy(online = online, status = status) else it }
+            val selected = s.selected?.let { if (it.id == id) it.copy(online = online, status = status) else it }
             val groups = s.groups.map { g ->
-                g.copy(members = g.members.map { if (it.id == id) it.copy(online = online) else it })
+                g.copy(members = g.members.map { if (it.id == id) it.copy(online = online, status = status) else it })
             }
             val selectedGroup = s.selectedGroup?.let { g ->
-                g.copy(members = g.members.map { if (it.id == id) it.copy(online = online) else it })
+                g.copy(members = g.members.map { if (it.id == id) it.copy(online = online, status = status) else it })
             }
             s.copy(friends = friends, recent = recent, searchResults = results, selected = selected, groups = groups, selectedGroup = selectedGroup)
         }
@@ -1118,6 +1166,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             AppScreen.GROUPS -> loadGroups(silent = true)
             AppScreen.ROOMS -> Unit
             AppScreen.BLOCKED -> loadBlocks(silent = true)
+            AppScreen.SETTINGS -> Unit
             AppScreen.MAIN -> Unit
         }
     }
@@ -1279,5 +1328,104 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(ptt = PttState.Idle) }
         }
         // Releasing while listening does nothing: the receiver must wait for ptt_ended.
+    }
+
+    // -------------------------------------------------------------------------
+    // Status, background listening, floating button, phone
+    // -------------------------------------------------------------------------
+
+    fun bumpResume() {
+        _state.update { it.copy(resumeTick = it.resumeTick + 1) }
+        if (_state.value.stage == Stage.MAIN && listenInBackground && foreground) syncListenService()
+    }
+
+    fun setStatus(status: String) {
+        val value = if (status == "busy") "busy" else "available"
+        prefs.edit().putString("my_status", value).apply()
+        _state.update { it.copy(status = value) }
+        if (_state.value.wsConnected) {
+            socket?.sendJson(JSONObject().put("type", "status_set").put("status", value))
+        }
+    }
+
+    fun setListenInBackground(on: Boolean) {
+        listenInBackground = on
+        prefs.edit().putBoolean("listen_bg", on).apply()
+        _state.update { it.copy(listenInBackground = on) }
+        if (on) {
+            if (!micGranted()) events.tryEmit("Allow microphone access to listen while the phone is locked.")
+            syncListenService()
+        } else {
+            syncListenService()
+            if (!foreground) {
+                socketWanted = false
+                reconnectJob?.cancel()
+                socket?.disconnect()
+                _state.update { it.copy(wsConnected = false) }
+            }
+        }
+    }
+
+    fun setFloatingButton(on: Boolean) {
+        prefs.edit().putBoolean("float_button", on).apply()
+        _state.update { it.copy(floatingButton = on) }
+        if (on && !Settings.canDrawOverlays(appContext)) {
+            events.tryEmit("Allow Display over other apps to show the floating button.")
+        }
+    }
+
+    fun setFloatingPopup(on: Boolean) {
+        prefs.edit().putBoolean("float_popup", on).apply()
+        _state.update { it.copy(floatingPopup = on) }
+    }
+
+    fun notifyServiceRunning(running: Boolean) {
+        serviceRunning = running
+    }
+
+    private fun micGranted(): Boolean =
+        ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun syncListenService() {
+        val current = _state.value
+        val desired = current.stage == Stage.MAIN && current.token != null && listenInBackground && foreground && micGranted()
+        if (desired && !serviceRunning) {
+            val intent = Intent(appContext, ListenService::class.java).setAction(ListenService.ACTION_START)
+            runCatching { ContextCompat.startForegroundService(appContext, intent) }
+        } else if (!desired && serviceRunning) {
+            appContext.stopService(Intent(appContext, ListenService::class.java))
+        }
+    }
+
+    private fun stopListenService() {
+        serviceRunning = false
+        appContext.stopService(Intent(appContext, ListenService::class.java))
+    }
+
+    fun startFloatingPtt(peer: Peer) {
+        val current = _state.value
+        if (current.stage != Stage.MAIN) return
+        if (current.ptt is PttState.Transmitting) return
+        if (current.room != null) leaveRoomBeforeSwitch()
+        _state.update { it.copy(selected = peer, selectedGroup = null) }
+        startPtt()
+    }
+
+    fun updatePhone(raw: String) {
+        if (_state.value.profileBusy) return
+        val token = _state.value.token ?: return
+        _state.update { it.copy(profileBusy = true, profileError = null, profileMessage = null) }
+        viewModelScope.launch {
+            try {
+                val fresh = api!!.updatePhone(token, raw.trim())
+                if (_state.value.token != token) return@launch
+                _state.update {
+                    it.copy(user = fresh, profileBusy = false, profileMessage = "Phone number saved.")
+                }
+            } catch (error: ApiException) {
+                if (error.status == 401) signOutWithMessage(error.message)
+                else _state.update { it.copy(profileBusy = false, profileError = error.message) }
+            }
+        }
     }
 }

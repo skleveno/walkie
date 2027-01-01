@@ -46,8 +46,14 @@ function publicUser(row) {
   };
 }
 
-function summary(row, online) {
-  return { id: row.id, username: row.username, name: row.name, online: Boolean(online) };
+function summary(row, online, status = 'available') {
+  return {
+    id: row.id,
+    username: row.username,
+    name: row.name,
+    online: Boolean(online),
+    status: status === 'busy' ? 'busy' : 'available',
+  };
 }
 
 function htmlPage(title, message, ok, action = null) {
@@ -733,6 +739,14 @@ export function createWalkieApp({ config, db, mailer, googleVerifier = null, log
     }),
   );
 
+  app.put('/api/profile/phone', requireAuth, (req, res) => {
+    const phone = normalizePhone(String((req.body || {}).phone || ''));
+    if (!isValidPhone(phone)) return fail(res, 400, 'INVALID_PHONE', 'Enter a valid phone number.');
+    db.prepare('UPDATE users SET phone = ?, phone_norm = ? WHERE id = ?').run(phone, phone, req.user.id);
+    const fresh = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+    res.json({ user: publicUser(fresh) });
+  });
+
   app.post(
     '/api/profile/password',
     requireAuth,
@@ -829,6 +843,7 @@ export function createWalkieApp({ config, db, mailer, googleVerifier = null, log
         username: row.username,
         name: row.name,
         online: realtime.isOnline(row.id),
+        status: realtime.statusOf(row.id),
         isFriend: Boolean(row.is_friend) && isAllowedPair(req.user.id, row.id),
       })),
     });
@@ -868,9 +883,12 @@ export function createWalkieApp({ config, db, mailer, googleVerifier = null, log
       .all(req.user.id, req.user.id, req.user.id, req.user.id);
 
     const friends = friendRows
-      .map((row) => summary(row, realtime.isOnline(row.id)))
+      .map((row) => summary(row, realtime.isOnline(row.id), realtime.statusOf(row.id)))
       .sort((a, b) => Number(b.online) - Number(a.online) || a.username.localeCompare(b.username));
-    const recent = recentRows.map((row) => ({ ...summary(row, realtime.isOnline(row.id)), lastAt: row.last_at }));
+    const recent = recentRows.map((row) => ({
+      ...summary(row, realtime.isOnline(row.id), realtime.statusOf(row.id)),
+      lastAt: row.last_at,
+    }));
     res.json({ friends, recent });
   });
 
@@ -891,7 +909,7 @@ export function createWalkieApp({ config, db, mailer, googleVerifier = null, log
     insert.run(req.user.id, target.id, now);
     insert.run(target.id, req.user.id, now);
     realtime.directoryChanged(req.user.id, target.id);
-    res.json({ friend: summary(target, realtime.isOnline(target.id)) });
+    res.json({ friend: summary(target, realtime.isOnline(target.id), realtime.statusOf(target.id)) });
   });
 
   app.delete('/api/friends/:id', requireAuth, requireVerified, (req, res) => {
@@ -949,7 +967,15 @@ export function createWalkieApp({ config, db, mailer, googleVerifier = null, log
          WHERE b.blocker_id = ? ORDER BY b.created_at DESC`,
       )
       .all(req.user.id);
-    res.json({ users: rows.map((row) => ({ id: row.id, username: row.username, name: row.name })) });
+    res.json({
+      users: rows.map((row) => ({
+        id: row.id,
+        username: row.username,
+        name: row.name,
+        online: realtime.isOnline(row.id),
+        status: realtime.statusOf(row.id),
+      })),
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -971,7 +997,9 @@ export function createWalkieApp({ config, db, mailer, googleVerifier = null, log
       id: group.id,
       name: group.name,
       isOwner: group.owner_id === viewerId,
-      members: rows.filter((row) => isAllowedPair(viewerId, row.id)).map((row) => summary(row, realtime.isOnline(row.id))),
+      members: rows
+        .filter((row) => isAllowedPair(viewerId, row.id))
+        .map((row) => summary(row, realtime.isOnline(row.id), realtime.statusOf(row.id))),
     };
   }
 

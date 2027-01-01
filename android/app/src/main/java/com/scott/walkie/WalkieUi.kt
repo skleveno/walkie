@@ -1,7 +1,12 @@
 package com.scott.walkie
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings as AndroidSettings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -45,12 +50,14 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -65,6 +72,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -605,6 +613,7 @@ fun MainShell(state: UiState, vm: AppViewModel) {
                                 AppScreen.GROUPS -> "Groups"
                                 AppScreen.ROOMS -> "Rooms"
                                 AppScreen.BLOCKED -> "Blocked"
+                                AppScreen.SETTINGS -> "Settings"
                                 AppScreen.MAIN -> ""
                             },
                             onMenu = { drawerOpen = true },
@@ -627,6 +636,7 @@ fun MainShell(state: UiState, vm: AppViewModel) {
                             AppScreen.GROUPS -> GroupsScreen(state, vm)
                             AppScreen.ROOMS -> RoomsScreen(state, vm)
                             AppScreen.BLOCKED -> BlockedScreen(state, vm)
+                            AppScreen.SETTINGS -> SettingsScreen(state, vm)
                         }
                         if (state.screen == AppScreen.MAIN && state.searchQuery.trim().length >= 2) {
                             SearchDropdown(state, vm, Modifier.align(Alignment.TopStart).padding(horizontal = 8.dp, vertical = 4.dp))
@@ -672,6 +682,7 @@ private fun DrawerContent(state: UiState, vm: AppViewModel, close: () -> Unit) {
         DrawerEntry("Groups", Icons.Default.List, AppScreen.GROUPS),
         DrawerEntry("Rooms", Icons.Default.Home, AppScreen.ROOMS),
         DrawerEntry("Blocked", Icons.Default.Lock, AppScreen.BLOCKED),
+        DrawerEntry("Settings", Icons.Default.Settings, AppScreen.SETTINGS),
     )
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 22.dp)) {
         Column(Modifier.padding(horizontal = 20.dp)) {
@@ -680,6 +691,13 @@ private fun DrawerContent(state: UiState, vm: AppViewModel, close: () -> Unit) {
             Text("@${user.username}", color = WalkieText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             Text(user.email, color = WalkieMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(4.dp))
+            Text(
+                if (state.status == "busy") "Busy" else "Available",
+                color = if (state.status == "busy") WalkieGold else WalkieGreen,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(2.dp))
             Text(
                 when (user.provider) {
                     "google" -> "Signed in with Google"
@@ -849,9 +867,18 @@ private fun SearchResultRow(peer: Peer, vm: AppViewModel) {
                 overflow = TextOverflow.Ellipsis,
             )
             Text(peer.name, color = WalkieMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val peerBusy = peer.online && peer.status == "busy"
             Text(
-                if (peer.online) "Online" else "Offline",
-                color = if (peer.online) WalkieGreen else WalkieMuted,
+                when {
+                    peerBusy -> "Busy"
+                    peer.online -> "Online"
+                    else -> "Offline"
+                },
+                color = when {
+                    peerBusy -> WalkieGold
+                    peer.online -> WalkieGreen
+                    else -> WalkieMuted
+                },
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
             )
@@ -983,6 +1010,7 @@ private fun SelectedPeerHeader(state: UiState, vm: AppViewModel) {
                             room != null -> WalkieGreen
                             group != null -> if (group.anyoneOnline) WalkieGreen else WalkieOffline
                             peer == null -> WalkieMuted
+                            peer.online && peer.status == "busy" -> WalkieGold
                             peer.online -> WalkieGreen
                             else -> WalkieOffline
                         },
@@ -1018,9 +1046,18 @@ private fun SelectedPeerHeader(state: UiState, vm: AppViewModel) {
                 )
             }
             if (room == null && group == null && peer != null) {
+                val peerBusy = peer.online && peer.status == "busy"
                 Text(
-                    if (peer.online) "ONLINE" else "OFFLINE",
-                    color = if (peer.online) WalkieGreen else WalkieMuted,
+                    when {
+                        peerBusy -> "BUSY"
+                        peer.online -> "ONLINE"
+                        else -> "OFFLINE"
+                    },
+                    color = when {
+                        peerBusy -> WalkieGold
+                        peer.online -> WalkieGreen
+                        else -> WalkieMuted
+                    },
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 1.sp,
@@ -1357,6 +1394,7 @@ private fun ProfileScreen(state: UiState, vm: AppViewModel) {
     var currentPassword by rememberSaveable { mutableStateOf("") }
     var newPassword by rememberSaveable { mutableStateOf("") }
     var confirmPassword by rememberSaveable { mutableStateOf("") }
+    var phone by rememberSaveable(user.id, user.phone) { mutableStateOf(user.phone) }
 
     Column(
         Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(12.dp),
@@ -1380,6 +1418,24 @@ private fun ProfileScreen(state: UiState, vm: AppViewModel) {
             ProfileInfoRow(
                 "Password",
                 if (user.hasPassword) "•••••••• (hidden)" else "Not set — Google sign-in only",
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        WalkieCard {
+            SectionLabel("PHONE NUMBER")
+            Text(
+                "Your phone helps friends find you. You can change it any time.",
+                color = WalkieMuted,
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            WalkieField(phone, { phone = it }, "Phone number", enabled = !state.profileBusy, keyboardType = KeyboardType.Phone)
+            Spacer(Modifier.height(10.dp))
+            PrimaryButton(
+                text = if (state.profileBusy) "PLEASE WAIT..." else "SAVE PHONE NUMBER",
+                onClick = { vm.updatePhone(phone) },
+                enabled = !state.profileBusy,
             )
         }
         Spacer(Modifier.height(10.dp))
@@ -1451,6 +1507,261 @@ private fun ProfileScreen(state: UiState, vm: AppViewModel) {
         }
         ErrorText(state.profileError)
         Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun SettingsScreen(state: UiState, vm: AppViewModel) {
+    val context = LocalContext.current
+    val tick = state.resumeTick
+    var help by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) vm.showMessage("Microphone access is needed to talk.")
+    }
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    val micGranted = remember(tick) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    }
+    val notificationsGranted = remember(tick) {
+        if (Build.VERSION.SDK_INT < 33) true
+        else ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    }
+    val batteryGranted = remember(tick) {
+        runCatching {
+            val pm = context.getSystemService(PowerManager::class.java)
+            pm != null && pm.isIgnoringBatteryOptimizations(context.packageName)
+        }.getOrDefault(false)
+    }
+    val overlayGranted = remember(tick) { AndroidSettings.canDrawOverlays(context) }
+
+    fun launchSetting(intent: Intent) {
+        val ok = runCatching { context.startActivity(intent) }.isSuccess
+        if (!ok) vm.showMessage("Cannot open that setting on this phone.")
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+        WalkieCard {
+            SectionLabel("STATUS")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatusChoice(
+                    label = "Available",
+                    selected = state.status != "busy",
+                    color = WalkieGreen,
+                    onClick = { vm.setStatus("available") },
+                    modifier = Modifier.weight(1f),
+                )
+                StatusChoice(
+                    label = "Busy",
+                    selected = state.status == "busy",
+                    color = WalkieGold,
+                    onClick = { vm.setStatus("busy") },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Available lets friends talk to you. Busy tells friends you are busy, and calls do not come through.",
+                color = WalkieMuted,
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        WalkieCard {
+            SectionLabel("LOCK SCREEN & BACKGROUND")
+            SettingsToggleRow(
+                title = "Listen while phone is locked",
+                checked = state.listenInBackground,
+                onCheckedChange = { vm.setListenInBackground(it) },
+                onHelp = {
+                    help = "Listen while phone is locked" to
+                        "Keeps Walkie connected when the screen is off or another app is open. A Walkie notification stays in your status bar. Tap Stop listening in that notification to turn it off."
+                },
+            )
+            HorizontalDivider(color = WalkieBorder.copy(alpha = 0.6f), modifier = Modifier.padding(vertical = 4.dp))
+            Text(
+                "Tap each row to allow it in your phone settings.",
+                color = WalkieMuted,
+                fontSize = 10.sp,
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
+            SettingsPermissionRow(
+                title = "Microphone",
+                granted = micGranted,
+                onClick = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+            )
+            SettingsPermissionRow(
+                title = "Notifications",
+                granted = notificationsGranted,
+                onClick = {
+                    if (Build.VERSION.SDK_INT >= 33 && !notificationsGranted) {
+                        notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        launchSetting(
+                            Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(AndroidSettings.EXTRA_APP_PACKAGE, context.packageName),
+                        )
+                    }
+                },
+            )
+            SettingsPermissionRow(
+                title = "Unrestricted battery",
+                granted = batteryGranted,
+                onClick = {
+                    val request = Intent(
+                        AndroidSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:" + context.packageName),
+                    )
+                    val opened = runCatching { context.startActivity(request) }.isSuccess
+                    if (!opened) {
+                        launchSetting(Intent(AndroidSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    }
+                },
+            )
+            SettingsPermissionRow(
+                title = "Display over other apps",
+                granted = overlayGranted,
+                onClick = {
+                    launchSetting(
+                        Intent(
+                            AndroidSettings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:" + context.packageName),
+                        ),
+                    )
+                },
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        WalkieCard {
+            SectionLabel("FLOATING BUTTON")
+            SettingsToggleRow(
+                title = "Floating button",
+                checked = state.floatingButton,
+                onCheckedChange = { vm.setFloatingButton(it) },
+                onHelp = {
+                    help = "Floating button" to
+                        "Off = never show. On = a small button floats over other apps and on the lock screen. Tap it to pick a friend, then press and hold it to talk. Only friends can be picked."
+                },
+            )
+            HorizontalDivider(color = WalkieBorder.copy(alpha = 0.6f), modifier = Modifier.padding(vertical = 4.dp))
+            SettingsToggleRow(
+                title = "Pop up the floating button on a talk",
+                checked = state.floatingPopup,
+                onCheckedChange = { vm.setFloatingPopup(it) },
+                onHelp = {
+                    help = "Pop up the floating button on a talk" to
+                        "When someone talks to you one to one, the floating button appears on screen even if it was hidden, ready to talk back. The app itself does not open."
+                },
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "The floating button needs Display over other apps. The lock screen needs Microphone, Notifications, and Unrestricted battery.",
+                color = WalkieMuted,
+                fontSize = 10.sp,
+                lineHeight = 15.sp,
+            )
+        }
+    }
+
+    val currentHelp = help
+    if (currentHelp != null) {
+        AlertDialog(
+            onDismissRequest = { help = null },
+            containerColor = WalkieSurfaceHigh,
+            titleContentColor = WalkieText,
+            textContentColor = WalkieMuted,
+            title = { Text(currentHelp.first, fontSize = 18.sp, fontWeight = FontWeight.Bold) },
+            text = { Text(currentHelp.second, fontSize = 13.sp, lineHeight = 19.sp) },
+            confirmButton = {
+                TextButton(onClick = { help = null }) {
+                    Text("GOT IT", color = WalkieGreen, fontWeight = FontWeight.Bold)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun StatusChoice(
+    label: String,
+    selected: Boolean,
+    color: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .height(42.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { onClick() },
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) color.copy(alpha = 0.16f) else WalkieSurfaceHigh,
+        border = BorderStroke(1.dp, if (selected) color else WalkieBorder),
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(
+                label,
+                color = if (selected) color else WalkieMuted,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    onHelp: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            color = WalkieText,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f),
+        )
+        IconButton(onClick = onHelp, modifier = Modifier.size(30.dp)) {
+            Icon(Icons.Default.Info, contentDescription = "What does this do?", tint = WalkieMuted, modifier = Modifier.size(17.dp))
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun SettingsPermissionRow(
+    title: String,
+    granted: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable { onClick() }
+            .padding(vertical = 9.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            color = WalkieText,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            if (granted) "Granted" else "Not granted",
+            color = if (granted) WalkieGreen else WalkieGold,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+        )
     }
 }
 
@@ -1843,7 +2154,13 @@ private fun UserActionCard(
                 Modifier
                     .size(9.dp)
                     .clip(CircleShape)
-                    .background(if (peer.online) WalkieGreen else WalkieOffline),
+                    .background(
+                        when {
+                            peer.online && peer.status == "busy" -> WalkieGold
+                            peer.online -> WalkieGreen
+                            else -> WalkieOffline
+                        },
+                    ),
             )
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
@@ -1857,9 +2174,18 @@ private fun UserActionCard(
                 )
                 Text(peer.name, color = WalkieMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            val peerBusy = peer.online && peer.status == "busy"
             Text(
-                if (peer.online) "ONLINE" else "OFFLINE",
-                color = if (peer.online) WalkieGreen else WalkieMuted,
+                when {
+                    peerBusy -> "BUSY"
+                    peer.online -> "ONLINE"
+                    else -> "OFFLINE"
+                },
+                color = when {
+                    peerBusy -> WalkieGold
+                    peer.online -> WalkieGreen
+                    else -> WalkieMuted
+                },
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 1.sp,

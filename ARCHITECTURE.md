@@ -45,6 +45,7 @@ All API routes are under `/api`. Errors have the shape
 | POST | `/verify-email` | Confirm the token from the confirmation page button |
 | POST | `/api/profile/email` | Request an email change; sends confirmation to new address |
 | POST | `/api/profile/password` | Change or set password; sends notice email |
+| PUT | `/api/profile/phone` | Add or change the phone number (`phone`); works for Google accounts too |
 | GET | `/api/users/search?q=...` | Search username, email, or phone |
 | GET | `/api/contacts` | Friends and recent non-friend contacts |
 | POST | `/api/friends/:id` | Add a friend |
@@ -90,7 +91,8 @@ from the user who is currently transmitting.
 | Type | Direction | Fields |
 | --- | --- | --- |
 | `auth_ok` | server to client | `user` |
-| `presence` | server to client | `userId`, `online` |
+| `presence` | server to client | `userId`, `online`, `status` (`available` or `busy`) |
+| `status_set` | client to server | `status`; the server saves it on the user row and rebroadcasts presence to friends, recent contacts, and group co-members |
 | `directory_changed` | server to client | none; refresh contacts and search |
 | `groups_changed` | server to client | none; refresh groups |
 | `room_join` | client to server | `name` (room name; 2 to 40 characters, case does not matter) |

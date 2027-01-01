@@ -35,6 +35,7 @@ const LANDING_PAGE = `<!doctype html>
       <li>Allow installs from your browser when Android asks.</li>
       <li>Open the downloaded file and tap <strong>Install</strong>.</li>
       <li>Open Walkie, tap <strong>Server settings</strong>, and enter your server address.</li>
+      <li>Allow microphone and notifications. For talks while the phone is locked, open <strong>Settings</strong> in the menu and allow Unrestricted battery and Display over other apps.</li>
     </ol>
     <p class="small">This is a debug build, not a Play Store app. If Play Protect asks, tap Install anyway. If nothing seems to happen, check your browser Downloads list for Walkie-debug.apk.</p>
     <p class="small">Source files for GitHub: <a href="/Walkie-source.zip" download="Walkie-source.zip" style="color:#19c37d;font-weight:700">Download Walkie-source.zip</a></p>

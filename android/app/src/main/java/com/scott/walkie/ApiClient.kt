@@ -166,6 +166,11 @@ class ApiClient(private val baseUrl: String) {
         )
     }
 
+    suspend fun updatePhone(token: String, phone: String): User {
+        val json = call("PUT", "/api/profile/phone", token = token, body = JSONObject().put("phone", phone))
+        return userFrom(json)
+    }
+
     suspend fun search(token: String, query: String): List<Peer> {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val array = call("GET", "/api/users/search?q=$encoded", token = token).optJSONArray("users") ?: JSONArray()

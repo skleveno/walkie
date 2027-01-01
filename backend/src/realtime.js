@@ -39,6 +39,11 @@ export class Realtime {
     return Boolean(set && set.size > 0);
   }
 
+  statusOf(userId) {
+    const row = this.db.prepare('SELECT status FROM users WHERE id = ?').get(userId);
+    return row && row.status === 'busy' ? 'busy' : 'available';
+  }
+
   onlineCount() {
     return this.sockets.size;
   }
@@ -129,7 +134,7 @@ export class Realtime {
 
   #broadcastPresence(userId, online) {
     const targets = this.#presenceTargets(userId);
-    const payload = { type: 'presence', userId, online };
+    const payload = { type: 'presence', userId, online, status: this.statusOf(userId) };
     for (const targetId of targets) {
       if (!this.isAllowedPair(userId, targetId)) continue;
       this.#sendToUser(targetId, payload);
@@ -333,7 +338,13 @@ export class Realtime {
     return {
       key: room.key,
       name: room.name,
-      members: [...room.members.values()].map((m) => ({ id: m.id, username: m.username, name: m.name, online: true })),
+      members: [...room.members.values()].map((m) => ({
+        id: m.id,
+        username: m.username,
+        name: m.name,
+        online: true,
+        status: this.statusOf(m.id),
+      })),
     };
   }
 
@@ -407,6 +418,9 @@ export class Realtime {
       case 'ping':
         sendJson(ws, { type: 'pong' });
         break;
+      case 'status_set':
+        this.#setStatus(userId, message.status);
+        break;
       case 'ptt_start':
         this.#startPtt(ws, userId, String(message.to || ''));
         break;
@@ -432,6 +446,13 @@ export class Realtime {
 
   #deny(ws, reason, text, extra = {}) {
     sendJson(ws, { type: 'ptt_denied', reason, message: text, ...extra });
+  }
+
+  #setStatus(userId, raw) {
+    const status = raw === 'busy' ? 'busy' : raw === 'available' ? 'available' : null;
+    if (!status) return;
+    this.db.prepare('UPDATE users SET status = ? WHERE id = ?').run(status, userId);
+    if (this.isOnline(userId)) this.#broadcastPresence(userId, true);
   }
 
   #startPtt(ws, userId, toUserId) {
@@ -466,6 +487,10 @@ export class Realtime {
     }
     if (!this.isOnline(toUserId)) {
       this.#deny(ws, 'offline', 'User is offline', { to: toUserId });
+      return;
+    }
+    if (this.statusOf(toUserId) === 'busy') {
+      this.#deny(ws, 'busy', 'User is busy. Try again later.', { to: toUserId });
       return;
     }
     if (this.userCall.has(toUserId)) {
@@ -556,7 +581,7 @@ export class Realtime {
       this.#deny(ws, 'offline', 'No one in the group is online.', { to: '', groupId });
       return;
     }
-    const recipients = reachable.filter((id) => !this.userCall.has(id));
+    const recipients = reachable.filter((id) => !this.userCall.has(id) && this.statusOf(id) !== 'busy');
     if (recipients.length === 0) {
       this.#deny(ws, 'busy', 'Group members are busy. Try again in a moment.', { to: '', groupId });
       return;
@@ -628,7 +653,9 @@ export class Realtime {
       this.#deny(ws, 'empty', 'No one else is in the room.', { to: '', roomKey: key });
       return;
     }
-    const members = memberIds.filter((id) => this.isAllowedPair(userId, id) && !this.userCall.has(id));
+    const members = memberIds.filter(
+      (id) => this.isAllowedPair(userId, id) && !this.userCall.has(id) && this.statusOf(id) !== 'busy',
+    );
     if (members.length === 0) {
       this.#deny(ws, 'busy', 'Other people in the room are busy. Try again in a moment.', { to: '', roomKey: key });
       return;

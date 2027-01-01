@@ -23,7 +23,10 @@ data class Peer(
     val isFriend: Boolean = false,
     val isBlocked: Boolean = false,
     val lastAt: Long = 0L,
-)
+    val status: String = "available",
+) {
+    val busy: Boolean get() = online && status == "busy"
+}
 
 data class ServerConfig(
     val googleClientId: String?,
@@ -96,7 +99,7 @@ sealed interface PttState {
 
 enum class Stage { BOOTING, AUTH, VERIFY, MAIN }
 enum class AuthMode { LOGIN, SIGNUP, GOOGLE_USERNAME }
-enum class AppScreen { MAIN, PROFILE, FRIENDS, GROUPS, ROOMS, BLOCKED }
+enum class AppScreen { MAIN, PROFILE, FRIENDS, GROUPS, ROOMS, BLOCKED, SETTINGS }
 
 fun JSONObject.str(key: String): String {
     val value = opt(key)
@@ -126,6 +129,7 @@ fun JSONObject.parsePeer(isFriendDefault: Boolean? = null): Peer = Peer(
     online = optBoolean("online", false),
     isFriend = isFriendDefault ?: optBoolean("isFriend", false),
     lastAt = optLong("lastAt", 0L),
+    status = if (str("status") == "busy") "busy" else "available",
 )
 
 fun JSONObject.parseRoom(): Room {

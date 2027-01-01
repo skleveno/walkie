@@ -29,6 +29,7 @@ function migrate(db) {
       google_sub TEXT UNIQUE,
       email_verified INTEGER NOT NULL DEFAULT 0,
       token_version INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'available',
       created_at INTEGER NOT NULL
     );
 
@@ -80,4 +81,9 @@ function migrate(db) {
     );
     CREATE INDEX IF NOT EXISTS idx_group_members_user ON group_members(user_id);
   `);
+
+  const columns = db.prepare('PRAGMA table_info(users)').all().map((column) => column.name);
+  if (!columns.includes('status')) {
+    db.exec("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'available'");
+  }
 }

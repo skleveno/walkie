@@ -126,7 +126,11 @@ Verified on an Android 11 emulator plus a second simulated phone (a Node WebSock
 - Email verification gate. With email configured, the server sends a link to `/verify-email?token=...` that opens a confirmation page with a button. In local development without email settings, the in-app confirmation button works instead.
 - Email/password sign-in, sign-out, and staying signed in across app restarts.
 - Search at the top by username, email, or phone. Results show **Chat** and a star with **Add friend → Friends added** (click again to remove).
-- Left slide-out menu with **My Profile**, **Friends**, **Groups**, **Rooms**, **Blocked**, and **Sign out**.
+- Left slide-out menu with **My Profile**, **Friends**, **Groups**, **Rooms**, **Blocked**, **Settings**, and **Sign out**.
+- Background listening: a foreground service keeps the app connected when the screen is off or another app is open. A Walkie notification stays in the status bar with three buttons: switch **Available/Busy**, **Show floating** (floating button), and **Stop listening**. On the **Settings** page, rows show whether Microphone, Notifications, Unrestricted battery, and Display over other apps are granted, and tapping a row opens the right system screen. Each option has a **?** help dialog. Requires the microphone permission to start; Android can still stop the service if the battery setting is not allowed.
+- Floating button: an over-other-apps button. Tap it to pick a friend, then press and hold it to talk. The **Pop up the floating button on a talk** option shows it when a one-to-one call arrives while the app is hidden, ready to talk back without opening the app. The floating button is hidden while the app is open.
+- Available/Busy status: set it in **Settings** or from the notification. Busy tells friends you are busy. Direct calls to a busy user are refused, and group and room calls skip busy members.
+- Profile phone number: all accounts, including Google accounts, can add or change the phone number from **My Profile**.
 - Open rooms: open **Rooms** in the menu, type a room name, and tap **CREATE OR JOIN ROOM**. If no one is in that room, it starts for you. Other users who type the same name join the same room. No invite or friend link is needed. Tap **Talk** and hold PTT to talk to everyone in the room. **Leave** or **End chat** leaves the room. A room closes by itself when the last person leaves. Room names ignore case and extra spaces. A room is lost if the app disconnects.
 - Groups: open **Groups** in the menu and tap **New group**. Give the group a name and tick the friends to add. Tap **Talk** to select the group, then hold PTT and every online member hears you. One person talks at a time. The owner can rename a group, change its members, or delete it. Members see group changes live. Only friends can be added. If a member is blocked, they do not hear that person in the group.
 - Always-visible narrow right box with **Friends** and **Recent** lists. Both scroll. Usernames are black when online and gray when offline. Recent holds non-friends you have talked to.
@@ -135,7 +139,7 @@ Verified on an Android 11 emulator plus a second simulated phone (a Node WebSock
 - Half duplex is enforced on the server: while receiving, you cannot transmit to anyone; a busy target rejects a call; only the transmitter can release.
 - Live audio: the app captured 243 frames (about 4.9 seconds) and sent them to the second client. The second client then sent 100 frames back and the app played them. No Android crashes were logged.
 - Blocking hides both users from search and contacts, removes friendship and recent history, ends an active call, and blocks PTT. You can block a user from search results (red X button next to Add friend), from a recent chat in the right panel, or from Friends. The red X turns into a green check (Unblock) in the same place, and you can also unblock on the Blocked page.
-- Profile shows name, username, email with confirmed status, phone, and password as hidden. Email change and password change call the right backend endpoints.
+- Profile shows name, username, email with confirmed status, phone (with an edit field and **SAVE PHONE NUMBER**), and password as hidden. Email change and password change call the right backend endpoints.
 - Password changes end old live connections and old session tokens. Login retries are rate-limited. Google sign-in does not let an unconfirmed password sign-up take over an account.
 
 Automated backend tests:
@@ -146,19 +150,19 @@ npm install
 npm test
 ```
 
-The 18 tests cover validation, unique username/email, confirmation tokens (including the link page that only confirms after a button press), search, friends, presence events, audio relay, half-duplex denial, busy and offline cases, blocking, profile changes, live-session shutdown on password change, Google sign-in with a mocked verifier (new user, unconfirmed account claim, and verified account link), login throttling, production email gating, async error handling, groups (create, friends-only members, group audio to every online member, half duplex in groups, owner-only edit and delete), and open rooms (create by name, join by the same name, room audio, non-member denial, and room removal when the last member leaves).
+The 25 tests cover validation, unique username/email, confirmation tokens (including the link page that only confirms after a button press), search, friends, presence events, audio relay, half-duplex denial, busy and offline cases, blocking, profile changes, live-session shutdown on password change, Google sign-in with a mocked verifier (new user, unconfirmed account claim, and verified account link), login throttling, production email gating, async error handling, groups (create, friends-only members, group audio to every online member, half duplex in groups, owner-only edit and delete), open rooms (create by name, join by the same name, room audio, non-member denial, and room removal when the last member leaves), and status plus phone updates (Available/Busy presence broadcast, busy refusal for direct calls, busy members skipped in group and room calls, phone add/change/search, and `status` in peer lists).
 
 ## What is not done or not verified yet
 
 - **Backend deployment, live email delivery, and real Google Sign-In are not done.** They need Scott's Render/Google/email accounts. The Google endpoint and email message paths are tested with mocks/captured messages, not live provider calls.
 - **No physical-phone test.** The Android app was run on an Android 11 emulator; the second phone was a Node WebSocket client. Real phone speakers, microphones, mobile networks, and echo have not been tried.
-- **App must be open.** PTT stops when the app goes to the background or the process is killed. There are no background calls, push notifications, or incoming-call notifications.
+- **Background, lock screen, and floating button are not tested on a phone yet.** They compile, and the server side of status and busy calls is tested. Keeping the connection alive depends on the phone's battery setting, the notification permission, and the floating-button permission. The listening service starts only while the app is open (Android does not allow a microphone service to start from the background), and it does not restart by itself after a phone reboot.
 - **No text chat.** "Chat" selects a person for push-to-talk; it does not open a text conversation. Recent is recorded when a PTT call starts.
 - **No forgot-password flow, account deletion, call history, or admin tools.**
 - **Audio is raw 16 kHz PCM**, about 32 KB/s while someone talks. No Opus compression, noise suppression, or echo cancellation.
 - **Single SQLite server.** Fine for two phones, not designed for large scale. Login and sign-up limits are kept in server memory, so they reset on restart and do not coordinate across multiple servers. The app stores its session token in normal app preferences, not encrypted storage; Android backup is disabled for the app.
 - **Debug APK**, not a release/Play Store build. The default server address baked into it is the emulator address `http://10.0.2.2:8080`, so enter your deployed URL in **Server settings**. The debug build permits plain `http://` only for local or private network addresses; release builds require HTTPS.
-- A Google-only account's phone number cannot be edited in the app yet.
+- No phone-call interruption, Bluetooth/headset button, weekly schedule, custom receive volume, or sound and haptics settings.
 
 ## Build the Android app yourself
 
